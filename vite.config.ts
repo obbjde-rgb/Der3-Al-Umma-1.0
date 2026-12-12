@@ -4,7 +4,9 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isGitHubPages = process.env.GITHUB_PAGES === 'true';
   return {
+    base: isGitHubPages ? '/Der3-Al-Umma-1.0/' : '/',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

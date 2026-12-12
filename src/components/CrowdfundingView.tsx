@@ -12,6 +12,17 @@ interface Campaign {
   image: string;
 }
 
+const toLatinDigits = (value: string) =>
+  value.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+
+const parseAmount = (value: string) =>
+  parseFloat(toLatinDigits(value).replace(/[^0-9.]/g, '')) || 0;
+
+const getProgress = (campaign: Campaign) => {
+  const goal = parseAmount(campaign.goal);
+  return goal > 0 ? Math.min((parseAmount(campaign.raised) / goal) * 100, 100) : 0;
+};
+
 const campaigns: Campaign[] = [
   { id: 1, title: "إنتاج سلسلة وثائقية عن 'تاريخ الإسلام في الأندلس'", goal: "٥٠,٠٠٠$", raised: "٣٢,٥٠٠$", donors: 450, category: "إنتاج إعلامي", image: "https://images.unsplash.com/photo-1543783232-af9942f4a472?auto=format&fit=crop&q=80&w=400" },
   { id: 2, title: "ترجمة 'الموسوعة العلمية للرد على الشبهات' لـ ١٠ لغات", goal: "٢٠,٠٠٠$", raised: "١٨,٧٠٠$", donors: 890, category: "ترجمة ونشر", image: "https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?auto=format&fit=crop&q=80&w=400" },
@@ -101,7 +112,7 @@ const CrowdfundingView: React.FC<CrowdfundingViewProps> = ({ onClose }) => {
                       <div className="h-2 bg-slate-100 dark:bg-slate-800/50 rounded-full overflow-hidden">
                         <div 
                           className="h-full bg-emerald-600 transition-all duration-1000" 
-                          style={{ width: `${(parseFloat(camp.raised.replace(/[^0-9.]/g, '')) / parseFloat(camp.goal.replace(/[^0-9.]/g, ''))) * 100}%` }}
+                          style={{ width: `${getProgress(camp)}%` }}
                         ></div>
                       </div>
                     </div>

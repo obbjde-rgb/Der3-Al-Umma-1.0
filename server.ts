@@ -24,6 +24,57 @@ const handleGeminiError = (error: any, res: express.Response) => {
   res.status(500).json({ error: error.message || "فشل في الحصول على رد من المحرك الذكي." });
 };
 
+// Returns true when the supplied API key cannot be used (invalid permissions or
+// exhausted quota), so the request should be retried with the server's own key.
+const isKeyPermissionError = (error: any) => {
+  const status = error?.status ?? error?.statusCode ?? error?.code;
+  const message = String(error?.message || "");
+  return (
+    status === 401 ||
+    status === 403 ||
+    status === 429 ||
+    /PERMISSION_DENIED|permission denied|API key not valid|invalid api key|API_KEY_INVALID|unauthenticated|resource_exhausted|quota exceeded|rate limit|429/i.test(message)
+  );
+};
+
+// Wraps the Gemini client so that if a user-provided key is rejected, the platform
+// automatically retries with the server's own GEMINI_API_KEY instead of failing.
+class ResilientAI {
+  private readonly primaryKey: string;
+  private client: GoogleGenAI;
+
+  constructor(customKey?: string) {
+    this.primaryKey = customKey || process.env.GEMINI_API_KEY || "";
+    this.client = new GoogleGenAI({ apiKey: this.primaryKey });
+  }
+
+  private async runWithFallback<T>(fn: (ai: GoogleGenAI) => Promise<T>): Promise<T> {
+    try {
+      return await fn(this.client);
+    } catch (error: any) {
+      const serverKey = process.env.GEMINI_API_KEY || "";
+      if (serverKey && serverKey !== this.primaryKey && isKeyPermissionError(error)) {
+        console.warn("AI key rejected with permission error. Retrying with server key.");
+        this.client = new GoogleGenAI({ apiKey: serverKey });
+        return await fn(this.client);
+      }
+      throw error;
+    }
+  }
+
+  get models() {
+    return {
+      generateContent: (args: any) => this.runWithFallback((ai) => ai.models.generateContent(args)),
+    };
+  }
+
+  get interactions() {
+    return {
+      create: (args: any) => this.runWithFallback<any>((ai) => (ai as any).interactions.create(args)),
+    };
+  }
+}
+
 // Startup Test
 (async () => {
   console.log("Server startup complete.");
@@ -49,16 +100,34 @@ async function startServer() {
 
     try {
       // Direct fetch from Google's API to get ALL available models using x-goog-api-key header
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models`, {
-        headers: { "x-goog-api-key": apiKey }
-      });
-      
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error?.message || "Failed to fetch models from Google");
+      const fetchModels = async (key: string) => {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models`, {
+          headers: { "x-goog-api-key": key }
+        });
+
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}) as any);
+          const requestError: any = new Error(errorData.error?.message || "Failed to fetch models from Google");
+          requestError.status = response.status;
+          throw requestError;
+        }
+
+        return response.json();
+      };
+
+      let data;
+      try {
+        data = await fetchModels(apiKey);
+      } catch (error: any) {
+        const serverKey = process.env.GEMINI_API_KEY;
+        if (serverKey && serverKey !== apiKey && isKeyPermissionError(error)) {
+          console.warn("Provided model key rejected; falling back to server GEMINI_API_KEY.");
+          data = await fetchModels(serverKey);
+        } else {
+          throw error;
+        }
       }
 
-      const data = await response.json();
       const rawModels = data.models || [];
       
       const models = rawModels
@@ -104,7 +173,7 @@ async function startServer() {
     }
 
     try {
-      const dynamicAi = new GoogleGenAI({ apiKey: apiKeyToUse });
+      const dynamicAi = new ResilientAI(apiKeyToUse);
       
       const systemInstruction = `أنت "الذكاء السيادي" (Sovereign Intelligence)، محرك ذكاء اصطناعي فائق مصمم لحماية الهوية الحضارية، الدفاع عن القيم، والرد على الشبهات والأخبار المضللة بدقة متناهية.
       يجب أن تلتزم بالقواعد التالية:
@@ -169,7 +238,7 @@ async function startServer() {
     if (!content) return res.status(400).json({ error: "Content is required" });
 
     try {
-      const dynamicAi = new GoogleGenAI({ apiKey: apiKeyToUse });
+      const dynamicAi = new ResilientAI(apiKeyToUse);
       
       const systemInstruction = `أنت خبير في المراقبة الإعلامية وتحليل الخطاب (Discourse Analysis).
       قم بتحليل النص أو المحتوى أو السؤال التالي بدقة وموضوعية.
@@ -310,7 +379,7 @@ async function startServer() {
     const currentUtcTime = currentUtcIso.replace('T', ' ').substring(0, 19) + ' UTC';
 
     try {
-      const dynamicAi = new GoogleGenAI({ apiKey: apiKeyToUse });
+      const dynamicAi = new ResilientAI(apiKeyToUse);
       
       const systemInstruction = `أنت العقل الاستراتيجي والشرعي والأكاديمي لمنصة "درع الأمة"، وخبير معتمد في الاستخبارات الرقمية والتحقق من المصادر ومكافحة التضليل الإعلامي.
 أنت مرتبط لحظياً بالوقت الفعلي العالمي (Live Global Real-Time UTC Clock: ${currentUtcTime}).
@@ -385,7 +454,7 @@ ${category ? `التصنيف: ${category}` : ""}
     if (!content || !question) return res.status(400).json({ error: "Content and question are required" });
 
     try {
-      const dynamicAi = new GoogleGenAI({ apiKey: apiKeyToUse });
+      const dynamicAi = new ResilientAI(apiKeyToUse);
       
       const systemInstruction = `أنت خبير في تحليل الخطاب والردود العلمية. 
       لديك سياق لمحتوى مرصود (مقال، رابط، أو نص مسيء). 
@@ -438,7 +507,7 @@ ${category ? `التصنيف: ${category}` : ""}
     const currentUtcTime = currentUtcIso.replace('T', ' ').substring(0, 19) + ' UTC';
 
     try {
-      const dynamicAi = new GoogleGenAI({ apiKey: apiKeyToUse });
+      const dynamicAi = new ResilientAI(apiKeyToUse);
       
       const customPrompt = radarCustomization 
         ? `\n\nتخصيص الرادار من المستخدم: ${radarCustomization}\n\nيجب توسيع نطاقات البحث لتشمل كل الممكن والمتاح وكل التقاطعات بكل أنواعها وأشكالها بناءً على هذا التخصيص، وخاصة تلك التهديدات التي لا يستطيع البشر مجاراتها.`
@@ -550,7 +619,7 @@ ${customPrompt}\n\nأرجع النتائج كقائمة JSON حصراً، مع �
     const currentUtcTime = currentUtcIso.replace('T', ' ').substring(0, 19) + ' UTC';
 
     try {
-      const dynamicAi = new GoogleGenAI({ apiKey: apiKeyToUse });
+      const dynamicAi = new ResilientAI(apiKeyToUse);
       
       const systemInstruction = `أنت خبير استخبارات رقمية ورصد إعلامي وتحليل بيانات مفتوحة المصدر (OSINT & Digital Intelligence).
 أنت مرتبط لحظياً بالوقت الفعلي العالمي (Live Real-Time UTC Clock: ${currentUtcTime}).
