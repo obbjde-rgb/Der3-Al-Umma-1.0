@@ -9,6 +9,23 @@ interface AuthModalProps {
   onClose: () => void;
 }
 
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  'auth/unauthorized-domain':
+    'هذا النطاق غير مصرح به في Firebase. أضف النطاق obbjde-rgb.github.io من Firebase Console ← Authentication ← Settings ← Authorized domains ثم أعد المحاولة.',
+  'auth/popup-blocked': 'المتصفح منع النافذة المنبثقة. اسمح بالنوافذ المنبثقة لهذا الموقع ثم أعد المحاولة.',
+  'auth/popup-closed-by-user': 'أُغلقت نافذة تسجيل الدخول قبل إكمال العملية. حاول مرة أخرى.',
+  'auth/cancelled-popup-request': 'تم إلغاء طلب تسجيل الدخول. حاول مرة أخرى.',
+  'auth/operation-not-allowed': 'تسجيل الدخول بواسطة جوجل غير مفعّل في Firebase Authentication.',
+  'auth/invalid-api-key': 'مفتاح Firebase غير صالح. تحقق من إعدادات المشروع.',
+  'auth/network-request-failed': 'تعذر الاتصال بالشبكة. تحقق من الإنترنت ثم أعد المحاولة.',
+  'auth/account-exists-with-different-credential': 'يوجد حساب سابق بنفس البريد بطريقة دخول مختلفة.',
+};
+
+const getAuthErrorMessage = (error: any) => {
+  const code = error?.code || '';
+  return AUTH_ERROR_MESSAGES[code] || `تعذر تسجيل الدخول (${code || 'خطأ غير معروف'}). يرجى المحاولة مرة أخرى.`;
+};
+
 const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -17,28 +34,38 @@ const AuthModal: React.FC<AuthModalProps> = ({ onClose }) => {
     setIsLoading(true);
     setError(null);
     try {
-      const provider = new GoogleAuthProvider();
-      const result = await signInWithPopup(auth, provider);
-      const user = result.user;
+      let user: { uid: string; displayName: string | null; email: string | null } | null = null;
 
-      // Check if user profile exists in Firestore
-      const userDocRef = doc(db, 'users', user.uid);
-      const userDoc = await getDoc(userDocRef);
-
-      if (!userDoc.exists()) {
-        // Create initial profile
-        await setDoc(userDocRef, {
-          displayName: user.displayName || 'مستخدم جديد',
-          email: user.email,
-          role: 'user',
-          reputation: 0,
-          joinedAt: serverTimestamp(),
-        });
+      try {
+        const provider = new GoogleAuthProvider();
+        const result = await signInWithPopup(auth, provider);
+        user = result.user;
+      } catch (err: any) {
+        console.error('Google sign-in failed:', err?.code, err?.message);
+        setError(getAuthErrorMessage(err));
+        return;
       }
+
+      if (!user) return;
+
+      try {
+        const userDocRef = doc(db, 'users', user.uid);
+        const userDoc = await getDoc(userDocRef);
+
+        if (!userDoc.exists()) {
+          await setDoc(userDocRef, {
+            displayName: user.displayName || 'مستخدم جديد',
+            email: user.email,
+            role: 'user',
+            reputation: 0,
+            joinedAt: serverTimestamp(),
+          });
+        }
+      } catch (profileError: any) {
+        console.error('Profile sync failed:', profileError?.code, profileError?.message);
+      }
+
       onClose();
-    } catch (err: any) {
-      console.warn("Auth/Firestore error (likely quota):", err?.message);
-      setError('عذراً، حدث خطأ أثناء تسجيل الدخول. يرجى المحاولة مرة أخرى.');
     } finally {
       setIsLoading(false);
     }
